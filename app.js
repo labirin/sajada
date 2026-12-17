@@ -11,6 +11,10 @@ let destinationTimezone = null;
 let timer = null;
 let destinationRevision = 0;
 let geoRequestId = 0;
+let destinationLabelText = '';
+let prayerMeta = null; // method/timezone from the last successful AlAdhan answer, kept for offline use
+const isOffline = () => navigator.onLine === false;
+const OFFLINE_MAPS_MESSAGE = 'Kamu sedang offline. Pencarian masjid dan makanan halal di Google Maps butuh internet.';
 
 function toast(message) {
   const node = $('toast');
@@ -85,6 +89,8 @@ function setDestination(point, label, save = true) {
   geoRequestId += 1;
   destinationRevision += 1;
   coords = { lat: Number(point.lat), lon: Number(point.lon) };
+  destinationLabelText = label;
+  prayerMeta = point.meta && Number(point.lat) === coords.lat && Number(point.lon) === coords.lon ? point.meta : null;
   destinationTimezone = null;
   timings = {};
   qiblaBearing = getBearing(coords.lat, coords.lon);
@@ -99,11 +105,16 @@ function setDestination(point, label, save = true) {
   $('halalLocation').textContent = `Cari di ${label}`;
   $('destinationModal').classList.remove('open');
   $('destinationModal').setAttribute('aria-hidden', 'true');
-  if (save) {
-    try { localStorage.setItem(DESTINATION_KEY, JSON.stringify({ ...coords, label })); } catch { /* storage can be disabled */ }
-  }
+  if (save) saveDestination();
   setDate();
   loadPrayerTimes();
+}
+
+function saveDestination() {
+  if (!coords) return;
+  const data = { ...coords, label: destinationLabelText };
+  if (prayerMeta) data.meta = prayerMeta;
+  try { localStorage.setItem(DESTINATION_KEY, JSON.stringify(data)); } catch { /* storage can be disabled */ }
 }
 
 function cleanTime(value) { return value?.split(' ')[0] || '--:--'; }
@@ -127,6 +138,7 @@ async function loadPrayerTimes() {
   const requestCoords = { ...coords };
   $('prayerList').innerHTML = '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>';
   try {
+    if (isOffline()) throw new Error('offline');
     let schedule = await fetchPrayerData(dateForTimezone(destinationTimezone), requestCoords);
     if (requestRevision !== destinationRevision) return;
     const zone = schedule.meta.timezone;
@@ -137,14 +149,46 @@ async function loadPrayerTimes() {
     }
     destinationTimezone = zone;
     timings = schedule.timings;
+    prayerMeta = {
+      timezone: zone,
+      method: { name: schedule.meta.method?.name, params: schedule.meta.method?.params || {} },
+      school: schedule.meta.school,
+      offset: schedule.meta.offset || {},
+    };
+    saveDestination();
     $('sourceNote').textContent = `Metode ${schedule.meta.method.name} · ${destinationTimezone} · Cocokkan dengan jadwal masjid setempat.`;
     $('tripHint').textContent = `Waktu lokal ${destinationTimezone} · jadwal mengikuti tanggal di kota tujuan.`;
     setDate();
     updateNext();
   } catch {
     if (requestRevision !== destinationRevision) return;
-    $('prayerList').innerHTML = '<p class="empty-state">Jadwal belum bisa dimuat. Periksa koneksi, lalu coba perbarui.</p>';
-    toast('Jadwal salat gagal dimuat.');
+    if (!loadOfflinePrayerTimes(requestCoords)) {
+      $('prayerList').innerHTML = '<p class="empty-state">Jadwal belum bisa dimuat. Periksa koneksi, lalu coba perbarui.</p>';
+      toast('Jadwal salat gagal dimuat.');
+    }
+  }
+}
+
+// Without internet, calculate the schedule on the device with the method AlAdhan used last time.
+function loadOfflinePrayerTimes(point) {
+  if (!window.SajadaPrayerCalc) return false;
+  try {
+    const zone = prayerMeta?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const method = prayerMeta?.method?.params ? prayerMeta.method : SajadaPrayerCalc.DEFAULT_METHOD;
+    const { day, month, year } = getDateParts(zone);
+    timings = SajadaPrayerCalc.compute({
+      lat: point.lat, lon: point.lon, timeZone: zone,
+      date: { year: Number(year), month: Number(month), day: Number(day) },
+      method, school: prayerMeta?.school, offset: prayerMeta?.offset,
+    });
+    destinationTimezone = zone;
+    $('sourceNote').textContent = `Mode offline · dihitung di perangkat dengan metode ${method.name || 'tersimpan'} · ${zone}. Bisa selisih 1–2 menit, cocokkan dengan jadwal masjid setempat.`;
+    $('tripHint').textContent = `Waktu lokal ${zone} · jadwal dihitung tanpa internet.`;
+    setDate();
+    updateNext();
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -243,6 +287,11 @@ async function searchDestination(event) {
   event.preventDefault();
   const query = $('destinationQuery').value.trim();
   if (!query) return;
+  if (isOffline()) {
+    $('destinationStatus').textContent = 'Kamu sedang offline. Pencarian kota butuh internet, tapi kamu tetap bisa memakai lokasi saat ini.';
+    $('destinationResults').replaceChildren();
+    return;
+  }
   const searchButton = $('destinationSearchForm').querySelector('button');
   searchButton.disabled = true;
   $('destinationStatus').textContent = 'Mencari kota…';
@@ -267,7 +316,9 @@ async function searchDestination(event) {
       $('destinationResults').append(button);
     });
   } catch {
-    $('destinationStatus').textContent = 'Pencarian belum bisa dilakukan. Periksa koneksi, lalu coba lagi.';
+    $('destinationStatus').textContent = isOffline()
+      ? 'Kamu sedang offline. Pencarian kota butuh internet, tapi kamu tetap bisa memakai lokasi saat ini.'
+      : 'Pencarian belum bisa dilakukan. Periksa koneksi, lalu coba lagi.';
   } finally {
     searchButton.disabled = false;
   }
@@ -304,7 +355,27 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') { closeCompass(); $('destinationModal').classList.remove('open'); $('destinationModal').setAttribute('aria-hidden', 'true'); }
 });
 
+function updateConnectivity(announce) {
+  const offline = isOffline();
+  document.body.classList.toggle('is-offline', offline);
+  $('nearbyNote').textContent = offline
+    ? 'Kamu sedang offline. Pencarian ini dibuka di Google Maps dan butuh internet.'
+    : 'Hasil pencarian dibuka di Google Maps.';
+  if (!announce) return;
+  if (offline) toast('Kamu sedang offline. Jadwal salat, kiblat, dan bacaan surat tetap bisa dipakai.');
+  else { toast('Kembali online.'); if (coords) loadPrayerTimes(); }
+}
+
+['mosquesLink', 'halalLink'].forEach((id) => $(id).addEventListener('click', (event) => {
+  if (!isOffline()) return;
+  event.preventDefault();
+  toast(OFFLINE_MAPS_MESSAGE);
+}));
+window.addEventListener('online', () => updateConnectivity(true));
+window.addEventListener('offline', () => updateConnectivity(true));
+
 setDate();
+updateConnectivity(false);
 if (!restoreDestination()) getLocation();
 timer = setInterval(updateNext, 1000);
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));

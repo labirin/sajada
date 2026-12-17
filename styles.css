@@ -206,6 +206,7 @@ footer .geo-attribution { margin: 0; }
 .nearby-icon { display: grid; width: 34px; height: 34px; flex: 0 0 34px; place-items: center; border-radius: 8px; background: var(--green-soft); color: var(--green); font-size: 17px; }
 .nearby-arrow { align-self: flex-start; color: var(--muted); font-size: 12px; }
 .nearby-note { margin: 8px 0 0; color: var(--muted); font-size: 9px; }
+.is-offline .nearby-card { opacity: .55; }
 @media (min-width: 700px) { .destination-sheet { align-self: center; margin: 20px; border-radius: 18px; } }
 @media (max-width: 600px) {
   .trip-planner { margin-top: 12px; padding: 12px; gap: 8px; }

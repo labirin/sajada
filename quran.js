@@ -5,16 +5,42 @@ const surahs = {
 };
 const requestedSurah = Number(new URLSearchParams(location.search).get('surah'));
 const surahNumber = surahs[requestedSurah] ? requestedSurah : 18;
+// Keep in sync with QURAN_URLS and QURAN_CACHE in sw.js, which saves both surahs for offline reading.
+const QURAN_CACHE = 'sajada-quran-v1';
+const surahUrl = `https://api.alquran.cloud/v1/surah/${surahNumber}/editions/quran-uthmani,en.transliteration,id.indonesian`;
 const surah = surahs[surahNumber];
 document.getElementById('surahPageTitle').textContent = `Baca Surat ${surah.name} — Sajada`;
 document.getElementById('surahMeta').textContent = `SURAT KE-${surahNumber} · ${surah.verses} AYAT · MAKKIYAH`;
 document.getElementById('surahName').textContent = surah.name;
 
+function isValid(result) {
+  return result?.code === 200 && Array.isArray(result.data) && result.data.length >= 3;
+}
+
+// Saved copy first (works offline), then the network; a fresh download is saved for next time.
+async function fetchSurah() {
+  const store = 'caches' in window ? await caches.open(QURAN_CACHE).catch(() => null) : null;
+  const saved = await store?.match(surahUrl).catch(() => null);
+  if (saved) {
+    const result = await saved.json().catch(() => null);
+    if (isValid(result)) return result;
+  }
+  const response = await fetch(surahUrl);
+  if (!response.ok) throw new Error('Request failed');
+  const copy = response.clone();
+  const result = await response.json();
+  if (!isValid(result)) throw new Error('Invalid response');
+  store?.put(surahUrl, copy).catch(() => {});
+  return result;
+}
+
 function showError() {
   verses.replaceChildren();
   const message = document.createElement('p');
   message.className = 'reader-error';
-  message.textContent = 'Bacaan belum dapat dimuat. Periksa koneksi internet, lalu coba lagi.';
+  message.textContent = navigator.onLine === false
+    ? 'Kamu sedang offline dan surat ini belum tersimpan di perangkat. Buka Sajada sekali saat ada internet, setelah itu Al-Kahfi dan Yasin bisa dibaca tanpa internet.'
+    : 'Bacaan belum dapat dimuat. Periksa koneksi internet, lalu coba lagi.';
   const retry = document.createElement('button');
   retry.className = 'reading-button';
   retry.type = 'button';
@@ -31,10 +57,7 @@ async function loadSurah() {
   verses.append(loading);
 
   try {
-    const response = await fetch(`https://api.alquran.cloud/v1/surah/${surahNumber}/editions/quran-uthmani,en.transliteration,id.indonesian`);
-    if (!response.ok) throw new Error('Request failed');
-    const result = await response.json();
-    if (result.code !== 200 || !Array.isArray(result.data) || result.data.length < 3) throw new Error('Invalid response');
+    const result = await fetchSurah();
 
     const arabic = result.data[0].ayahs;
     const transliteration = result.data[1].ayahs;
