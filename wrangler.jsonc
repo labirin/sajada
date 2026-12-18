@@ -1,0 +1,13 @@
+{
+  // Static site: every file in the project root is served as-is (see .assetsignore for exclusions).
+  "name": "sajada",
+  "compatibility_date": "2026-12-16",
+  "observability": {
+    "enabled": true
+  },
+  "assets": {
+    "directory": "."
+  },
+  // Lets Cloudflare build preview links for pull requests (`wrangler preview`).
+  "previews": {}
+}
